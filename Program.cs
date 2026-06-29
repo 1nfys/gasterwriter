@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Collections.Generic;
+using System.Text;
 
 namespace GasterWriter
 {
@@ -55,6 +56,11 @@ namespace GasterWriter
         private static readonly int[] TypeStarts = new int[] { 15, 105, 244, 394, 564, 708, 863 };
         private static readonly int[] TypeDurations = new int[] { 85, 65, 75, 85, 60, 55, 65 };
 
+        private static KeyValuePair<string, string>[] _wdToLatinSorted;
+        private static TranslationForm _activeTranslationWindow;
+        private static System.Windows.Forms.Timer _t1;
+        private static System.Windows.Forms.Timer _t2;
+
         [STAThread]
         static void Main()
         {
@@ -69,6 +75,7 @@ namespace GasterWriter
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            InitializeTranslator();
             LoadEmbeddedSounds();
             InitializeTray();
             InitializeTimers();
@@ -77,25 +84,144 @@ namespace GasterWriter
             Application.Run();
 
             UnhookWindowsHookEx(_hookID);
-            
             if (_trayIcon != null) _trayIcon.Visible = false;
-            
             if (_timerG1 != null) _timerG1.Dispose();
             if (_timerG2 != null) _timerG2.Dispose();
             if (_timerType != null) _timerType.Dispose();
-            
             if (_soundPlayerG1 != null) _soundPlayerG1.Close();
             if (_soundPlayerG2 != null) _soundPlayerG2.Close();
             if (_soundPlayerType != null) _soundPlayerType.Close();
+            try { if (!string.IsNullOrEmpty(_tempPath) && File.Exists(_tempPath)) File.Delete(_tempPath); } catch { }
+        }
 
-            try
+        private static void InitializeTranslator()
+        {
+            var latinToWd = new Dictionary<string, string>
             {
-                if (!string.IsNullOrEmpty(_tempPath) && File.Exists(_tempPath))
+                {"1", "📂︎︎"}, {"2", "📄︎︎"}, {"3", "🗏︎︎"}, {"4", "🗐︎︎"}, {"5", "🗄︎︎"},
+                {"6", "⌛︎︎"}, {"7", "🖮︎︎"}, {"8", "🖰︎︎"}, {"9", "🖲︎︎"}, {"0", "📁︎︎"},
+                {"!", "✏︎"}, {"#", "✁︎︎"}, {"$", "👓︎︎"}, {"%", "🕭︎︎"}, {"^", "♈︎︎"},
+                {"&", "🕮︎︎"}, {"*", "🖂︎︎"}, {"(", "🕿︎"}, {")", "✆︎"}, {"~", "❞︎︎"},
+                {"`", "♊︎︎"}, {"|", "✿︎"}, {"\\", "ॐ︎"}, {"_", "♉︎"}, {"-", "📫︎"},
+                {"+", "🖃︎"}, {"=", "🖬︎"}, {"\"", "✂︎"}, {"'", "🕯︎"}, {"{", "❀︎"},
+                {"[", "☯︎"}, {"}", "❝︎"}, {"]", "☸︎"}, {":", "🖳︎"}, {";", "🖴︎"},
+                {"<", "🖫︎"}, {",", "📪︎"}, {">", "✇︎"}, {".", "📬︎"}, {"/", "📭︎"},
+                {"?", "✍︎"}
+            };
+            for (int i = 0; i < LowerWingdings.Length; i++)
+                latinToWd[((char)('a' + i)).ToString()] = LowerWingdings[i];
+            for (int i = 0; i < UpperWingdings.Length; i++)
+                latinToWd[((char)('A' + i)).ToString()] = UpperWingdings[i];
+
+            var reversed = new Dictionary<string, string>();
+            foreach (var kvp in latinToWd)
+            {
+                string stripped = kvp.Value.Replace("\uFE0E", "").Replace("\uFE0F", "");
+                if (!reversed.ContainsKey(stripped))
+                    reversed[stripped] = kvp.Key;
+            }
+            var list = new List<KeyValuePair<string, string>>(reversed);
+            list.Sort((a, b) => b.Key.Length.CompareTo(a.Key.Length));
+            _wdToLatinSorted = list.ToArray();
+        }
+
+        private static string TranslateToLatin(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            string cleaned = text.Replace("\uFE0E", "").Replace("\uFE0F", "");
+            var sb = new StringBuilder();
+            int i = 0;
+            while (i < cleaned.Length)
+            {
+                bool found = false;
+                foreach (var kvp in _wdToLatinSorted)
                 {
-                    File.Delete(_tempPath);
+                    if (i + kvp.Key.Length <= cleaned.Length && cleaned.Substring(i, kvp.Key.Length) == kvp.Key)
+                    {
+                        sb.Append(kvp.Value);
+                        i += kvp.Key.Length;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    sb.Append(cleaned[i]);
+                    i++;
                 }
             }
-            catch { }
+            return sb.ToString();
+        }
+
+        private static void PerformTranslation()
+        {
+            if (_activeTranslationWindow != null)
+            {
+                try
+                {
+                    _activeTranslationWindow.Close();
+                    _activeTranslationWindow.Dispose();
+                }
+                catch { }
+                _activeTranslationWindow = null;
+            }
+            if (_t1 != null) { try { _t1.Stop(); _t1.Dispose(); } catch { } _t1 = null; }
+            if (_t2 != null) { try { _t2.Stop(); _t2.Dispose(); } catch { } _t2 = null; }
+
+            try { Clipboard.Clear(); } catch { }
+            _t1 = new System.Windows.Forms.Timer { Interval = 30 };
+            _t1.Tick += (s, e) =>
+            {
+                if (_t1 != null) { _t1.Stop(); _t1.Dispose(); _t1 = null; }
+
+                INPUT[] inputs = new INPUT[4];
+                inputs[0] = new INPUT { type = 1 };
+                inputs[0].ki.wVk = 0x11;
+                inputs[0].ki.dwExtraInfo = (IntPtr)unchecked((int)MY_MAGIC_EXTRA_INFO);
+                inputs[1] = new INPUT { type = 1 };
+                inputs[1].ki.wVk = 0x43;
+                inputs[1].ki.dwExtraInfo = (IntPtr)unchecked((int)MY_MAGIC_EXTRA_INFO);
+                inputs[2] = new INPUT { type = 1 };
+                inputs[2].ki.wVk = 0x43;
+                inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+                inputs[2].ki.dwExtraInfo = (IntPtr)unchecked((int)MY_MAGIC_EXTRA_INFO);
+                inputs[3] = new INPUT { type = 1 };
+                inputs[3].ki.wVk = 0x11;
+                inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+                inputs[3].ki.dwExtraInfo = (IntPtr)unchecked((int)MY_MAGIC_EXTRA_INFO);
+                SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
+
+                _t2 = new System.Windows.Forms.Timer { Interval = 120 };
+                _t2.Tick += (s2, e2) =>
+                {
+                    if (_t2 != null) { _t2.Stop(); _t2.Dispose(); _t2 = null; }
+                    string text = null;
+                    try { if (Clipboard.ContainsText()) text = Clipboard.GetText(); } catch { }
+                    if (string.IsNullOrEmpty(text)) return;
+                    string translated = TranslateToLatin(text);
+                    ShowTranslationWindow(text, translated);
+                    try { Clipboard.Clear(); } catch { }
+                };
+                _t2.Start();
+            };
+            _t1.Start();
+        }
+
+        private static void ShowTranslationWindow(string original, string translated)
+        {
+            if (_activeTranslationWindow != null)
+            {
+                try
+                {
+                    _activeTranslationWindow.Close();
+                    _activeTranslationWindow.Dispose();
+                }
+                catch { }
+                _activeTranslationWindow = null;
+            }
+            _activeTranslationWindow = new TranslationForm(original, translated);
+            _activeTranslationWindow.Show();
+            try { _activeTranslationWindow.Activate(); } catch { }
         }
 
         private static void ExtractEmbeddedSound()
@@ -115,15 +241,10 @@ namespace GasterWriter
                             stream.CopyTo(fileStream);
                         }
                     }
-                    catch (IOException)
-                    {
-                    }
+                    catch (IOException) { }
                 }
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine("Failed to extract sound: " + ex.Message);
-            }
+            catch { }
         }
 
         private static void LoadEmbeddedSounds()
@@ -148,10 +269,7 @@ namespace GasterWriter
                 _soundPlayerType.Open(mediaUri);
                 _soundPlayerType.Volume = 0.05;
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine("Failed to load MediaPlayer: " + ex.Message);
-            }
+            catch { }
         }
 
         private static void InitializeTray()
@@ -299,23 +417,24 @@ namespace GasterWriter
 
                             var context = SynchronizationContext.Current;
                             if (context != null)
-                            {
                                 context.Post(_ => ToggleActiveState(), null);
-                            }
                             else
-                            {
                                 ToggleActiveState();
-                            }
                         }
+                        return (IntPtr)1;
+                    }
+
+                    if (pKey.vkCode == 0x57 && ctrlPressed && !altPressed && !winPressed)
+                    {
+                        if (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN)
+                            PerformTranslation();
                         return (IntPtr)1;
                     }
 
                     if (_active)
                     {
                         if (ctrlPressed || altPressed)
-                        {
                             return CallNextHookEx(_hookID, nCode, wParam, lParam);
-                        }
 
                         bool isAllowedControl = AllowedKeys.Contains(pKey.vkCode);
 
@@ -373,9 +492,7 @@ namespace GasterWriter
                 idx++;
             }
             if (inputs.Length > 0)
-            {
                 SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
-            }
         }
 
         private static string MapPhysicalKeyToWingdings(uint vkCode, bool shiftPressed, bool isRussianLayout, out bool isMapped)
@@ -428,45 +545,21 @@ namespace GasterWriter
 
             switch (vkCode)
             {
-                case 0xC0:
-                    return shiftPressed ? "❞︎︎" : "♊︎︎";
-
-                case 0xDC:
-                    return shiftPressed ? "✿︎" : "ॐ︎";
-
-                case 0xBD:
-                    return shiftPressed ? "♉︎" : "📫︎";
-
-                case 0xBB:
-                    return shiftPressed ? "🖃︎" : "🖬︎";
-
-                case 0xDE:
-                    return shiftPressed ? "✂︎" : "🕯︎";
-
-                case 0xDB:
-                    return shiftPressed ? "❀︎" : "☯︎";
-
-                case 0xDD:
-                    return shiftPressed ? "❝︎" : "☸︎";
-
-                case 0xBA:
-                    return shiftPressed ? "🖳︎" : "🖴︎";
-
-                case 0xBC:
-                    return shiftPressed ? "🖫︎" : "📪︎";
-
-                case 0xBE:
-                    return shiftPressed ? "✇︎" : "📬︎";
-
+                case 0xC0: return shiftPressed ? "❞︎︎" : "♊︎︎";
+                case 0xDC: return shiftPressed ? "✿︎" : "ॐ︎";
+                case 0xBD: return shiftPressed ? "♉︎" : "📫︎";
+                case 0xBB: return shiftPressed ? "🖃︎" : "🖬︎";
+                case 0xDE: return shiftPressed ? "✂︎" : "🕯︎";
+                case 0xDB: return shiftPressed ? "❀︎" : "☯︎";
+                case 0xDD: return shiftPressed ? "❝︎" : "☸︎";
+                case 0xBA: return shiftPressed ? "🖳︎" : "🖴︎";
+                case 0xBC: return shiftPressed ? "🖫︎" : "📪︎";
+                case 0xBE: return shiftPressed ? "✇︎" : "📬︎";
                 case 0xBF:
                     if (isRussianLayout)
-                    {
                         return shiftPressed ? "📪︎" : "📬︎";
-                    }
                     else
-                    {
                         return shiftPressed ? "✍︎" : "📭︎";
-                    }
             }
 
             isMapped = false;
@@ -533,6 +626,82 @@ namespace GasterWriter
             public uint flags;
             public uint time;
             public IntPtr dwExtraInfo;
+        }
+    }
+
+    public class TranslationForm : Form
+    {
+        public TranslationForm(string original, string translated)
+        {
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.BackColor = Color.Black;
+            this.ShowInTaskbar = false;
+            this.StartPosition = FormStartPosition.Manual;
+            this.TopMost = true;
+            this.KeyPreview = true;
+
+            int w = 380;
+            int h = 140;
+            this.Size = new Size(w, h);
+
+            try
+            {
+                Screen scr = Screen.FromPoint(Cursor.Position);
+                Rectangle wa = scr.WorkingArea;
+                this.Location = new Point(wa.Right - w - 20, wa.Top + 20);
+            }
+            catch
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                this.Location = new Point(wa.Right - w - 20, wa.Top + 20);
+            }
+
+            this.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) this.Close(); };
+
+            var closeLabel = new Label
+            {
+                Text = "X",
+                ForeColor = Color.White,
+                BackColor = Color.Black,
+                Font = new Font("Lucida Console", 11F, FontStyle.Bold),
+                Size = new Size(24, 24),
+                Location = new Point(w - 32, 10),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Cursor = Cursors.Hand
+            };
+            closeLabel.MouseEnter += (s, e) => closeLabel.ForeColor = Color.Yellow;
+            closeLabel.MouseLeave += (s, e) => closeLabel.ForeColor = Color.White;
+            closeLabel.Click += (s, e) => this.Close();
+            this.Controls.Add(closeLabel);
+
+            var rtb = new RichTextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                BackColor = Color.Black,
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.None,
+                Location = new Point(16, 16),
+                Size = new Size(w - 52, h - 32),
+                Font = new Font("Lucida Console", 9.5F, FontStyle.Regular),
+                ScrollBars = RichTextBoxScrollBars.Vertical
+            };
+
+            string cleanOrig = original.Replace("\uFE0E", "").Replace("\uFE0F", "");
+            bool same = (cleanOrig == translated.Replace("\uFE0E", "").Replace("\uFE0F", ""));
+            rtb.SelectionColor = Color.Yellow;
+            rtb.AppendText(same ? "* (No Wingdings detected)\n\n" : "* Translation:\n\n");
+            rtb.SelectionColor = Color.White;
+            rtb.AppendText(translated);
+
+            this.Controls.Add(rtb);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (Pen pen = new Pen(Color.White, 3))
+                e.Graphics.DrawRectangle(pen, 4, 4, this.Width - 8, this.Height - 8);
         }
     }
 }
